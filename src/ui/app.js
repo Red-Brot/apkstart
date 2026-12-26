@@ -1088,6 +1088,8 @@ function fillSettings(s) {
   $('setAutoShortcut').checked = !!s.createShortcutOnInstall;
   $('setStartMenuShortcut').checked = s.createStartMenuShortcut !== false;
   $('setShortcutDir').value = s.shortcutDir || '';
+  $('setAutoSync').checked = s.autoSync === true;
+  $('setSyncLimit').value = String(s.syncLimitMiB || 512);
   $('setSharedDir').value = s.sharedDir || '';
   $('setDeviceSharedDir').value = s.deviceSharedDir || '';
   const d = s.display || {};
@@ -1979,6 +1981,8 @@ function bindSettings() {
   $('setAutoShortcut').addEventListener('change', (e) => save({ createShortcutOnInstall: e.target.checked }));
   $('setStartMenuShortcut').addEventListener('change', (e) => save({ createStartMenuShortcut: e.target.checked }));
   $('setShortcutDir').addEventListener('change', (e) => save({ shortcutDir: e.target.value.trim() }));
+  $('setAutoSync').addEventListener('change', (e) => save({ autoSync: e.target.checked }));
+  $('setSyncLimit').addEventListener('change', (e) => save({ syncLimitMiB: Number(e.target.value) }));
   $('setDeviceSharedDir').addEventListener('change', (e) => save({ deviceSharedDir: e.target.value.trim() }));
   $('setAutoStart').addEventListener('change', (e) => save({ autoStart: e.target.checked }));
   $('setDisplayMode').addEventListener('change', async (e) => {
@@ -2507,10 +2511,19 @@ function bindEvents() {
   if (btnSync) btnSync.addEventListener('click', async () => {
     btnSync.disabled = true;
     try {
-      await api.syncShared();
-      toast({ title: tr('m0320'), type: 'ok' });
-    } catch (_) {
-      toast({ title: tr('m0321'), body: tr('m0322'), type: 'error' });
+      const result = await api.syncShared();
+      if (result.skipped) return toast({ title: tr('sync.busy') });
+      if (result.error) throw new Error(result.error);
+      const { pushed, pulled, oversized, errors } = result;
+      const partial = oversized || errors.length;
+      const summary = tr('sync.result', [pushed, pulled, oversized, errors.length]);
+      toast({
+        title: partial ? tr('sync.partial') : tr('m0320'),
+        type: partial ? 'error' : 'ok',
+        body: [summary, errors[0]].filter(Boolean).join(' · '),
+      });
+    } catch (err) {
+      toast({ title: tr('m0321'), body: err.message || tr('m0322'), type: 'error' });
     } finally {
       btnSync.disabled = false;
     }

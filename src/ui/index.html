@@ -314,7 +314,7 @@
         </div>
         <div class="field switch-field">
           <div>
-            <label><span data-i18n="m0539">开机自动启动（默认开启）</span></label>
+            <label><span data-i18n="m0539">开机自动启动</span></label>
             <span class="sub"><span data-i18n="m0540">随 Windows 登录常驻托盘，双击桌面图标秒开应用，无需手动启动。</span></span>
           </div>
           <input type="checkbox" id="setAutoStart" class="switch" />
@@ -552,8 +552,8 @@
         </div>
         <div class="field switch-field">
           <div>
-            <label><span data-i18n="v064.m0026">麦克风输入（推荐）</span></label>
-            <span class="sub"><span data-i18n="v064.m0027">让应用能用电脑的麦克风语音、通话、录音。关掉后应用里查不到录音设备。仅在你担心隐私、完全不需要录音时关闭。</span></span>
+            <label><span data-i18n="v064.m0026">麦克风输入</span></label>
+            <span class="sub"><span data-i18n="v064.m0027">仅在需要语音、通话或录音时开启。更改后请重启安卓环境。</span></span>
           </div>
           <input type="checkbox" id="setMicrophone" class="switch" />
         </div>
@@ -592,7 +592,7 @@
         </div>
         <div class="field switch-field">
           <div>
-            <label><span data-i18n="m0598">开机预热（推荐）</span></label>
+            <label><span data-i18n="m0598">开机预热</span></label>
             <span class="sub"><span data-i18n="m0599">启动 ApkStart 后就在后台把安卓环境引导好（窗口全程隐藏，不会看到模拟器）。之后点任何应用只剩一次「打开」，实测从 20 多秒降到几乎不用等。代价是空闲时常驻约 1GB 内存，关掉后第一次打开应用需要冷启动。</span></span>
           </div>
           <input type="checkbox" id="setPrewarm" class="switch" />
@@ -909,7 +909,20 @@
           <label><span data-i18n="m0682">安卓内对应目录</span></label>
           <input id="setDeviceSharedDir" type="text" placeholder="/sdcard/ApkStartShared" />
         </div>
-        <p class="note"><span data-i18n="m0683">两侧目录会持续双向同步；在安卓应用里保存到该目录的文件，会出现在本机共享目录中。</span></p>
+        <div class="field switch-field">
+          <label for="setAutoSync" data-i18n="sync.auto">自动双向同步</label>
+          <input type="checkbox" id="setAutoSync" class="switch" />
+        </div>
+        <div class="field">
+          <label for="setSyncLimit" data-i18n="sync.limit">单文件上限</label>
+          <select id="setSyncLimit">
+            <option value="512">512 MiB</option>
+            <option value="1024">1 GiB</option>
+            <option value="4096">4 GiB</option>
+            <option value="8192">8 GiB</option>
+          </select>
+        </div>
+        <p class="note"><span data-i18n="m0683">只同步指定目录。自动同步每 8 秒检查一次，需打开安卓应用窗口。两端同时修改的文件会保留原件，请改名后重试。</span></p>
       </div>
 
       <div class="group" data-cat="files">

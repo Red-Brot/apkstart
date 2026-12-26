@@ -269,9 +269,9 @@ const { AdbClient, friendlyInstallError, friendlyLaunchError } = require('../src
       isOnline: async () => true,
       shellMkdir: async () => {},
       shell: async () => '',
-      push: async () => { calls.push += 1; },
+      pushShared: async () => { calls.push += 1; return 1794480758000; },
       pull: async (_r, dst) => { calls.pull += 1; fs.writeFileSync(dst, 'hello'); },
-      listRemoteStat: async () => [{ rel: 'a.txt', size: 5, mtime: Date.now() - 60000 }],
+      listRemoteStat: async () => calls.push ? [{ rel: 'a.txt', size: 5, mtime: 1794480758000 }] : [],
     };
     const sh = new Sharer({ client: () => fakeClient });
     sh.localDirOverride = localDir;
@@ -309,6 +309,115 @@ const { AdbClient, friendlyInstallError, friendlyLaunchError } = require('../src
     sh.stateFile = path.join(TMP, 'shared-state2.json');
     await sh.sync();
     assert(pulled === 0, '超过 512MB 的文件不应拉回本机');
+  });
+
+  console.log('\n[个人分支 · 数据保护和文件互通]');
+  await test('安卓卸载失败和运行时离线时保留应用记录与安装包', async () => {
+    const check = require('node:assert/strict');
+    const store = require('../src/core/store');
+    const { Installer } = require('../src/core/installer');
+    const pkg = 'com.example.uninstall';
+    const apkPath = path.join(TMP, 'keep.apk');
+    fs.writeFileSync(apkPath, 'keep');
+    store.upsertApp({ package: pkg, apkPath });
+    const client = new AdbClient({});
+    client.exec = async () => ({ stdout: 'Failure [INTERNAL_ERROR]' });
+    for (const rt of [{ ok: false }, { ok: true, client }]) {
+      const installer = new Installer({ ensure: async () => rt });
+      await check.rejects(installer.uninstall(pkg));
+      check.equal(store.getApp(pkg).apkPath, apkPath);
+      check.equal(fs.readFileSync(apkPath, 'utf8'), 'keep');
+    }
+    client.exec = async () => ({ stdout: 'Success\n' });
+    await new Installer({ ensure: async () => ({ ok: true, client }) }).uninstall(pkg);
+    check.ok(!store.getApp(pkg));
+    check.ok(!fs.existsSync(apkPath));
+  });
+
+  await test('连续启动失败仅重试，不发送清数据或授予权限的命令', async () => {
+    const check = require('node:assert/strict');
+    const { Installer } = require('../src/core/installer');
+    const calls = [];
+    const client = {
+      resetDisplayOverrides: async () => {},
+      startApp: async () => { calls.push('start'); throw new Error('failed'); },
+      forceStop: async () => calls.push('stop'),
+      shell: async (cmd) => calls.push(cmd),
+    };
+    const installer = new Installer({ ensure: async () => ({ ok: true, client }) });
+    await check.rejects(installer.launch('com.example.retry'), { code: 'APP_UNSTABLE' });
+    check.deepEqual(calls, ['start', 'stop', 'start', 'stop', 'start']);
+  });
+
+  const shareFixture = () => {
+    const { Sharer } = require('../src/core/sharer');
+    const folder = fs.mkdtempSync(path.join(TMP, 'sync-'));
+    const dir = path.join(folder, 'local');
+    fs.mkdirSync(dir);
+    const client = {
+      isOnline: async () => true, shellMkdir: async () => {},
+      listRemoteStat: async () => [],
+    };
+    const sh = new Sharer({ client: () => client });
+    Object.defineProperty(sh, 'localDir', { get: () => dir });
+    Object.defineProperty(sh, 'remoteDir', { get: () => '/sdcard/Shared' });
+    sh.stateFile = path.join(folder, 'state.json');
+    return { sh, client, dir };
+  };
+
+  await test('提高传输上限允许 600 MiB 文件，截断的下载不落地', async () => {
+    const { sh, client, dir } = shareFixture();
+    const store = require('../src/core/store');
+    const prev = store.getSettings().syncLimitMiB;
+    const size = 600 * 1024 * 1024;
+    let timeout = 0;
+    client.listRemoteStat = async () => [{ rel: 'a.mp4', size, mtime: 1000 }];
+    client.pull = async (_, dest, ms) => { timeout = ms; fs.writeFileSync(dest, 'partial'); };
+    try {
+      assert((await sh.sync()).oversized === 1 && !timeout);
+      store.saveSettings({ syncLimitMiB: 1024 });
+      const result = await sh.sync();
+      assert(timeout >= 600000 && result.errors.length === 1 && !result.pulled);
+      assert(!fs.readdirSync(dir).length, '临时文件应清理');
+    } finally { store.saveSettings({ syncLimitMiB: prev }); }
+  });
+
+  await test('同大小的远端更新能下载，双方都修改时不覆盖原件', async () => {
+    const { sh, client, dir } = shareFixture();
+    const file = path.join(dir, '文档.txt');
+    fs.writeFileSync(file, 'abc');
+    let row;
+    client.listRemoteStat = async () => row ? [row] : [];
+    client.pushShared = async () => {
+      row = { rel: '文档.txt', size: 3, mtime: 1000 };
+      return row.mtime;
+    };
+    client.pull = async (_, dest) => fs.writeFileSync(dest, 'xyz');
+    assert((await sh.sync()).pushed === 1);
+    row.mtime += 1000;
+    assert((await sh.sync()).pulled === 1 && fs.readFileSync(file, 'utf8') === 'xyz');
+    fs.writeFileSync(file, 'local');
+    row.mtime += 1000;
+    const result = await sh.sync();
+    assert(!result.pulled && !result.pushed && result.errors.length === 1);
+    assert(fs.readFileSync(file, 'utf8') === 'local');
+  });
+
+  await test('传输中断保留旧文件，离线和目录冲突返回明确状态', async () => {
+    const { sh, client, dir } = shareFixture();
+    const file = path.join(dir, 'a.txt');
+    const row = { rel: 'a.txt', size: 3, mtime: 1000 };
+    client.listRemoteStat = async () => [row];
+    client.pull = async (_, tmp) => fs.writeFileSync(tmp, 'old');
+    assert((await sh.sync()).pulled === 1);
+    row.size++;
+    client.pull = async (_, tmp) => { fs.writeFileSync(tmp, 'x'); throw Error('offline'); };
+    assert((await sh.sync()).errors.length === 1);
+    assert(fs.readFileSync(file, 'utf8') === 'old' && fs.readdirSync(dir).length === 1);
+    client.listRemoteStat = async () => [{ ...row, rel: '../bad' }, { ...row, rel: 'A.txt' }];
+    assert((await sh.sync()).errors.length === 2);
+    client.isOnline = async () => false;
+    assert((await sh.sync()).error === 'ADB offline');
   });
 
   console.log('\n[adb/sharer 文件互通]');
@@ -777,7 +886,7 @@ const { AdbClient, friendlyInstallError, friendlyLaunchError } = require('../src
     const s = store.getSettings();
     assert(s.engine.headless === false, 'headless 必须被迁移成 false');
     assert(s.hideAfterLaunch === false, 'hideAfterLaunch 必须为 false');
-    assert(s.autoStart === true && s.autoDeploy === true, '开机自启/一键部署默认开启');
+    assert(s.autoStart === false && s.autoDeploy === true, '默认不开机自启，保留一键部署');
     assert(s.createStartMenuShortcut === true, '开始菜单快捷方式默认开启');
   });
 
@@ -2994,17 +3103,12 @@ const { AdbClient, friendlyInstallError, friendlyLaunchError } = require('../src
     assert(/FALLBACK/.test(shellJs) && /logo-128/.test(shellJs), '图标加载失败要有品牌图兜底');
   });
 
-  await test('启动提速：权限授过就不再重复授（省 20s+）', () => {
-    const root = path.join(__dirname, '..');
-    const adbJs = fs.readFileSync(path.join(root, 'src', 'core', 'adb.js'), 'utf8');
-    const fn = adbJs.slice(adbJs.indexOf('async grantRuntimePermissions('), adbJs.indexOf('async grantRuntimePermissions(') + 2600);
-    // 命中缓存要直接返回，连 dumpsys package 都不跑
-    assert(/rec\.permGranted === true/.test(fn), '已授权限要命中缓存');
-    assert(/store\.upsertApp\(\{ package: pkg, permGranted: true \}\)/.test(fn), '授完要写标记');
-    const clear = adbJs.slice(adbJs.indexOf('async clearData('), adbJs.indexOf('async clearData(') + 400);
-    assert(/permGranted: false/.test(clear), 'pm clear 后要作废缓存');
-    const inst = fs.readFileSync(path.join(root, 'src', 'core', 'installer.js'), 'utf8');
-    assert(/permGranted: false/.test(inst), '重装后要作废缓存');
+  await test('自动启动流程不替用户授权或重置数据', () => {
+    const root = path.join(__dirname, '..', 'src', 'core');
+    const adb = fs.readFileSync(path.join(root, 'adb.js'), 'utf8');
+    const inst = fs.readFileSync(path.join(root, 'installer.js'), 'utf8');
+    assert(!/grantRuntimePermissions|dismissPermissionDialog|pm clear|\.clearData\(/.test(inst), '只允许用户手动清数据和授权');
+    assert(!/cmd appops set|pm grant|['"]-g['"]/.test(adb), '安装不应批量授权');
   });
 
   await test('卡顿：AMD host 后端关 Vulkan 后重试硬件加速', () => {

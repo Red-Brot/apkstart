@@ -282,6 +282,10 @@ function parseConfigLocale(text) {
   return '';
 }
 
+function shellPath(value) {
+  return "'" + String(value).replace(/'/g, "'\\''") + "'";
+}
+
 class AdbClient {
   constructor({ adbPath, serial }) {
     this.adbPath = adbPath || 'adb';
@@ -517,8 +521,6 @@ class AdbClient {
     // 设备会报 INSTALL_FAILED_VERSION_DOWNGRADE（issue #166），但用户装 APK
     // 的意图本来就是覆盖安装；不降级反而会卡死在「没有已安装应用却装不上」。
     const variants = [
-      // -g 自动授予运行时权限，省掉应用里的授权弹窗；部分镜像不支持则自动降级去掉
-      ['install', '-r', '-t', '-d', '-g', '--bypass-low-target-sdk-block', file],
       ['install', '-r', '-t', '-d', '--bypass-low-target-sdk-block', file],
       ['install', '-r', '-t', '-d', file],
       ['install', '-r', '-d', file],
@@ -605,11 +607,17 @@ class AdbClient {
   }
 
   async uninstall(pkg) {
+    const run = async (args) => {
+      const { stdout, stderr } = await this.exec(args, { timeout: 60000 });
+      if (!/^Success\s*$/m.test(stdout)) {
+        throw new Error(String(stdout || stderr || 'ADB uninstall failed').trim());
+      }
+    };
     try {
-      await this.exec(['uninstall', pkg], { timeout: 60000 });
-    } catch (e) {
-      // 部分设备需要指定 user
-      await this.exec(['shell', 'pm', 'uninstall', '--user', '0', pkg], { timeout: 60000 });
+      await run(['uninstall', pkg]);
+    } catch (_) {
+      // 部分设备需要指定 user，pm 即使返回 0 也可能输出 Failure。
+      await run(['shell', 'pm', 'uninstall', '--user', '0', pkg]);
     }
   }
 
@@ -826,20 +834,35 @@ class AdbClient {
     return Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout);
   }
 
-  async push(local, remote) {
-    await this.exec(['push', local, remote], { timeout: 180000 });
+  async push(local, remote, timeout = 180000) {
+    await this.exec(['push', local, remote], { timeout });
   }
 
-  async pull(remote, local) {
-    await this.exec(['pull', remote, local], { timeout: 180000 });
+  async pull(remote, local, timeout = 180000) {
+    await this.exec(['pull', remote, local], { timeout });
+  }
+
+  // 同目录暂存，核对大小后再替换。中断时保留已有的安卓文件。
+  async pushShared(local, remote, size, timeout) {
+    const tmp = path.posix.join(path.posix.dirname(remote), '.apkstart-' + crypto.randomUUID() + '.part');
+    const src = shellPath(tmp), dst = shellPath(remote);
+    try {
+      await this.push(local, tmp, timeout);
+      const result = await this.shell(`[ "$(stat -c %s ${src})" = "${size}" ] && [ ! -d ${dst} ] && mv -f ${src} ${dst} && stat -c %Y ${dst}`);
+      if (!/^\d+$/.test(result)) throw new Error('Incomplete upload');
+      return Number(result) * 1000;
+    } catch (e) {
+      await this.shell(`rm -f ${src}`).catch(() => {});
+      throw e;
+    }
   }
 
   async shellMkdir(remote) {
-    await this.shell(`mkdir -p "${remote}"`);
+    await this.shell(`mkdir -p ${shellPath(remote)}`);
   }
 
   async listRemote(remote) {
-    const out = await this.shell(`ls -l "${remote}" 2>/dev/null`);
+    const out = await this.shell(`ls -l ${shellPath(remote)} 2>/dev/null`);
     return String(out).split('\n').map((line) => {
       const l = line.trim();
       if (!l || l.startsWith('total ')) return null;
@@ -867,7 +890,7 @@ class AdbClient {
   async listRemoteStat(remote) {
     let out = '';
     try {
-      out = await this.shell(`cd "${remote}" 2>/dev/null && find . -type f -exec stat -c '%Y|%s|%n' {} + 2>/dev/null`);
+      out = await this.shell(`cd ${shellPath(remote)} 2>/dev/null && find . -type f -exec stat -c '%Y|%s|%n' {} + 2>/dev/null`);
     } catch (_) {
       return null;
     }
@@ -879,8 +902,6 @@ class AdbClient {
   /** 清除应用数据 */
   async clearData(pkg) {
     await this.shell(`pm clear ${pkg}`);
-    // 数据清掉权限也一起掉了，必须让下次启动重新授，不能命中 permGranted 缓存
-    try { store.upsertApp({ package: pkg, permGranted: false }); } catch (_) { /* ignore */ }
   }
 
   /** 导出应用数据（Windows/调试版可用 run-as；否则走 adb backup 兜底） */
@@ -891,59 +912,6 @@ class AdbClient {
     await this.pull(remote, localTarPath);
     await this.shell(`rm -f ${remote}`).catch(() => {});
     return localTarPath;
-  }
-
-  async batteryOptimizeOff(pkg) {
-    try { await this.shell(`dumpsys deviceidle whitelist +${pkg}`); } catch (_) { /* ignore */ }
-  }
-
-  /**
-   * 把应用申请的运行时权限一次性授掉。
-   * 不授会有两个后果：① 首次启动弹系统授权框，用户看到的是「应用没打开」；
-   * ② 清过数据（pm clear）之后权限会掉，应用起来就卡在授权页。
-   *
-   * 性能：`dumpsys package` 在 guest 里要起一次 app_process（实测 1~3s），
-   * 每条 `pm grant` / `cmd appops set` 又是各起一次。红果这种十几个权限的应用，
-   * 光这一段就吃掉 20 秒以上（日志里 permissions granted 从 +18s 到 +42s）。
-   * 权限授过之后状态是持久的，除非重装或 pm clear 才会掉，
-   * 所以授完在 apps.json 里记一笔，后续启动直接跳过；清数据/重装时把标记清掉。
-   */
-  async grantRuntimePermissions(pkg) {
-    try {
-      const rec = store.getApp(pkg);
-      if (rec && rec.permGranted === true) return [];
-    } catch (_) { /* 读不到记录就当没授过 */ }
-    let dump = '';
-    try {
-      dump = await this.shell(`dumpsys package ${pkg}`, { timeout: 20000 });
-    } catch (_) {
-      return [];
-    }
-    const lines = String(dump).split(/\r?\n/);
-    let inRuntime = false;
-    const denied = [];
-    for (const line of lines) {
-      if (/^\s*runtime permissions:/.test(line)) { inRuntime = true; continue; }
-      if (!inRuntime) continue;
-      if (/^\s{0,6}\S/.test(line)) break; // 离开 runtime permissions 段
-      const m = /^\s+([A-Za-z0-9_.]+):\s*granted=(\w+)/.exec(line);
-      if (m && m[2] === 'false') denied.push(m[1]);
-    }
-    const granted = [];
-    // 授权一次发完：pm grant 每条一次进程在 Windows 上要 150ms+，
-    // 四五个权限就是 1 秒，而这些命令本身没有任何依赖关系。
-    const cmds = [];
-    for (const p of denied) cmds.push(`pm grant ${pkg} ${p}`);
-    // 特殊权限走 appops，否则仍然会弹窗
-    const ops = ['MANAGE_EXTERNAL_STORAGE', 'SYSTEM_ALERT_WINDOW', 'REQUEST_INSTALL_PACKAGES', 'WRITE_SETTINGS'];
-    for (const op of ops) cmds.push(`cmd appops set ${pkg} ${op} allow`);
-    if (cmds.length) {
-      await this.shell(cmds.join(' ; '), { timeout: 20000 }).catch(() => '');
-      granted.push(...denied);
-    }
-    // 只有真的跑完命令才记标记：中途失败下次还会重试，不会留下「以为授过」的假状态
-    try { store.upsertApp({ package: pkg, permGranted: true }); } catch (_) { /* ignore */ }
-    return granted;
   }
 
   /**
@@ -1251,17 +1219,6 @@ class AdbClient {
     return null;
   }
 
-  /** 授权框还挂在最前面时（用户不在电脑前也能自愈），按返回键收掉 */
-  async dismissPermissionDialog() {    try {
-      const top = await this.shell('dumpsys activity activities', { timeout: 12000 });
-      if (/GrantPermissionsActivity|permissioncontroller/i.test(String(top))) {
-        await this.shell('input keyevent 4', { timeout: 6000 }).catch(() => {});
-        return true;
-      }
-    } catch (_) { /* ignore */ }
-    return false;
-  }
-
   /**
    * 显示适配：全屏时把 Android 分辨率改成显示器尺寸（内容自动铺满），
    * 窗口模式时恢复竖屏预设。wm 命令是运行时生效的，不需要重启 Android。
@@ -1281,7 +1238,7 @@ class AdbClient {
 }
 
 module.exports = {
-  AdbClient, AdbError, parseStatList, friendlyInstallError, friendlyLaunchError,
+  AdbClient, AdbError, shellPath, parseStatList, friendlyInstallError, friendlyLaunchError,
   componentArg, parseResolvedActivity, parseDeviceState, isUnauthorizedError, parsePmPaths,
   normalizeGuestLocale, guestLocaleMatches, parseSystemLocales, parseConfigLocale,
 };

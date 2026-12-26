@@ -129,9 +129,8 @@ const DEFAULT_SETTINGS = {
     badGpu: '',
     forceTcg: false,         // 保留给高级排障；正常路径已由 doctor 自动回退
     audio: true,             // 安卓应用的声音（提示音/视频）。关闭可省一点 CPU
-    // 麦克风输入：默认开启，让应用能用 PC 麦克风（语音/通话/录音）。
-    // 关掉后 config.ini 写 hw.audioInput=none，guest 里查不到录音设备。
-    microphone: true,
+    // 新配置需显式启用电脑麦克风。
+    microphone: false,
     // ---- 轻量容器（默认全开省资源，用户可逐项关掉）----
     liteMode: true,          // 收敛 vCPU 配额，避免 qemu 占满物理核拖慢 Windows
     // 一句话策略：save（省资源）/ balanced（均衡）/ smooth（流畅，视频·游戏优先）。
@@ -172,9 +171,7 @@ const DEFAULT_SETTINGS = {
   priorityMode: 'balanced',
     // 预热：启动 ApkStart 后在后台把安卓环境引导好，第一次点应用几乎不用等。
     // 代价是常驻约 1GB 内存（和 WSA / 应用宝电脑版一样的取舍），可随时关掉。
-    prewarm: true,
-    // 用户是否显式选过预热开关。false/缺失时按机器内存决定默认：
-    // 内存充足才默认预热（秒开），低配机器默认关掉，省下约 1GB 常驻内存。
+    prewarm: false,
     prewarmChosen: false,
     // 多窗口（B 方案）：允许同时打开多个应用、各自独立窗口。默认关闭，
     // 保持「开新停旧」的单窗口行为；开启后靠墓碑机制回收后台，资源可控。
@@ -218,11 +215,13 @@ const DEFAULT_SETTINGS = {
     sourcePreference: 'auto',
     // 自动尝试公共 GitHub 加速镜像（ghfast / gh-proxy）。关掉后只用直连 + 自定义前缀。
     // 这两个是第三方服务，只是转发公开的 release 文件，不涉及账号信息。
-    autoMirror: true,
+    autoMirror: false,
     // Gitee 的 releases 接口对公开仓库也要求 access_token（无 token 直接 404），
     // 想用 Gitee 作为更新源就在这里填一个只读 token；留空则只用 GitHub + 镜像。
     giteeToken: '',
   },
+  syncLimitMiB: 512,
+  autoSync: false,
   sharedDir: path.join(os.homedir(), 'ApkStartShared'),
   deviceSharedDir: '/sdcard/ApkStartShared',
   autoConnect: true,
@@ -232,7 +231,7 @@ const DEFAULT_SETTINGS = {
   freeform: false,           // 共享一个运行时窗口，不再用 Android freeform 小窗
   hideAfterLaunch: false,    // 主进程必须常驻，否则一退出就把 Android 运行时杀掉了
   notifyOnInstall: true,
-  autoStart: true,           // 开机自启，默认开启，用户无需设置
+  autoStart: false,
   autoDeploy: true,          // 首次运行自动完成全部部署，不再分 1~5 步
   // 启动欢迎卡：lastDate 记录上次自动弹出的日期（手动打开时一天最多一次），
   // disabled = 用户勾了「不再自动弹出」。
@@ -496,20 +495,8 @@ const store = {
     // 旧版本用 Android freeform 小窗，现在整个模拟器窗口就是应用窗口，
     // 应用必须铺满这块屏幕，否则会出现「窗口里再套一个小窗」。
     s.freeform = false;
-    // 内存优化：预热会让安卓运行时常驻（约 1GB）。用户没显式选过时，
-    // 只在内存 ≥ 12GB 的机器上默认开；低配机器默认关，避免一开软件就吃满内存。
-    // 老用户/已在设置页选过的（prewarmChosen=true）完全尊重其选择，不动。
-    if (existing.engine && existing.engine.prewarmChosen === true) {
-      s.engine.prewarmChosen = true;
-    } else if (existing.engine && existing.engine.prewarm !== undefined) {
-      // 老配置里显式写过 prewarm 值 —— 视作用户选择，保持原样。
-      s.engine.prewarmChosen = true;
-    } else {
-      let totalMB = 0;
-      try { totalMB = Math.round(require('os').totalmem() / 1048576); } catch (_) { /* ignore */ }
-      s.engine.prewarm = totalMB === 0 || totalMB >= 12288;
-      s.engine.prewarmChosen = false;
-    }
+    // 全新安装默认不预热，已保存的选择保持不变。
+    s.engine.prewarmChosen = existing.engine?.prewarmChosen === true || existing.engine?.prewarm !== undefined;
 
     /**
      * 窗口承载方式的最终裁决：**默认必须是模拟器原生窗口**。

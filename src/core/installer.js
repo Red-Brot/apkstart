@@ -340,8 +340,6 @@ class Installer {
       // 用户手动设过 orientationOverride 时以用户的为准，这里只是「默认值」。
       orientation: meta.orientation || (existing ? existing.orientation || null : null),
       pinned: existing ? !!existing.pinned : false,
-      // 重新装过 = 权限表可能被重置，清掉「已授过」缓存，下次启动重新核一遍
-      permGranted: false,
     };
 
     store.upsertApp(app);
@@ -367,7 +365,6 @@ class Installer {
     } else if (iconFallback === 'webp-decode-failed') {
       warnings.push(t('installer.warn.iconWebp'));
     }
-    client.batteryOptimizeOff(meta.package).catch(() => {});
     // 装应用时作废了旧快照，这里补排一次：空闲时把「已装好新应用」的状态存下来，
     // 否则下次开机要重新冷启动（20 多秒）。
     try { this.runtime.scheduleSnapshotSave?.(12000); } catch (_) { /* ignore */ }
@@ -465,7 +462,9 @@ class Installer {
   async uninstall(pkg, { removeShortcut: rm = true } = {}) {
     const app = store.getApp(pkg);
     const rt = await this.runtime.ensure();
-    if (rt.ok) await rt.client.uninstall(pkg).catch(() => {});
+    // 安卓侧确认成功后才删除快捷方式和本机记录，失败时保留重试入口。
+    if (!rt.ok) throw new Error(rt.error || t('installer.runtimeUnavailable'));
+    await rt.client.uninstall(pkg);
     if (app && rm) {
       removeShortcut(app.shortcutPath);
       removeShortcut(app.startMenuPath);
@@ -601,21 +600,12 @@ class Installer {
       return seen; // 一直没见过进程才算失败
     };
     try {
-      // 先确保运行时权限齐备：安装时的 -g 在清过数据后可能失效，
-      // 缺权限时应用会被系统授权框挡住，用户看到的就是「点了没反应/打不开」。
-      await rt.client.grantRuntimePermissions(pkg).catch(() => {});
-      onMark('permissions granted');
+      // 权限弹窗交给用户，启动重试不改变权限和应用数据。
       let ok = false;
       for (let attempt = 1; attempt <= 3 && !ok; attempt += 1) {
         if (attempt > 1) {
           // eslint-disable-next-line no-await-in-loop
           await rt.client.forceStop(pkg).catch(() => {});
-          // 授权框挡在最前面时，应用看起来就是「打不开」；先补授权再收掉弹窗
-          // eslint-disable-next-line no-await-in-loop
-          await rt.client.grantRuntimePermissions(pkg).catch(() => {});
-          // eslint-disable-next-line no-await-in-loop
-          await rt.client.dismissPermissionDialog().catch(() => {});
-          // eslint-disable-next-line no-await-in-loop
           await sleep(600 * attempt);
         }
         let started = true;
@@ -639,20 +629,6 @@ class Installer {
         ok = started ? await staysAlive() : false;
         onMark(`alive #${attempt} ${ok}`);
         if (!ok && attempt < 3) onLog(t('installer.exitedRetry', [attempt]));
-      }
-      if (!ok) {
-        // 兜底：异常退出会留下「半初始化」的数据，导致之后每次都崩。
-        // 清一次应用数据再拉起来，成功率最高（用户不必自己去设置里清缓存）。
-        onLog(t('installer.exitedReset'));
-        await rt.client.shell(`pm clear ${pkg}`, { timeout: 20000 }).catch(() => '');
-        await sleep(800);
-        // pm clear 会把运行时权限一并清掉，必须重新授，否则会卡在系统授权框
-        await rt.client.grantRuntimePermissions(pkg).catch(() => {});
-        await start().catch((e) => {
-          if (e.code === 'APP_CRASHED' && e.crash) throw e;
-        });
-        ok = await staysAlive();
-        if (!ok) await rt.client.dismissPermissionDialog().catch(() => {});
       }
       if (!ok) {
         const err = new Error(t('installer.unstable'));

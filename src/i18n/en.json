@@ -1008,5 +1008,16 @@
   "Windows 原生多窗口 · 多开（实验性）": "Native Windows multi-window · multiple apps (experimental)",
   "当前镜像不支持自动切换系统语言，请在安卓设置 → 系统 → 语言里把「简体中文」拖到第一位。": "This image cannot switch the system language automatically. In Android Settings > System > Languages, drag \"Chinese (Simplified)\" to the top.",
   "自动切换未生效，已安排冷启动重试；若界面仍是英文，请在安卓语言设置里手动调整。": "Automatic switching did not take effect; a cold-start retry has been scheduled. If the UI is still in English, change the Android system language manually.",
-  "打开安卓语言设置": "Open Android language settings"
+  "打开安卓语言设置": "Open Android language settings",
+  "应用启动重试失败，已保留应用数据。请检查兼容性或查看诊断日志。": "Launch failed after retries. App data was kept. Check compatibility or diagnostic logs.",
+  "开机预热": "Prewarm on startup",
+  "麦克风输入": "Microphone input",
+  "仅在需要语音、通话或录音时开启。更改后请重启安卓环境。": "Enable for voice, calls or recording. Restart Android after changing this setting.",
+  "只同步指定目录。自动同步每 8 秒检查一次，需打开安卓应用窗口。两端同时修改的文件会保留原件，请改名后重试。": "Only the selected folders sync. Auto sync checks every 8 seconds while an app window is open. Rename conflicting files before retrying.",
+  "自动双向同步": "Automatic two-way sync",
+  "单文件上限": "Maximum file size",
+  "上传 {0}，下载 {1}，超限跳过 {2}，出错 {3}": "Uploaded {0}, downloaded {1}, over limit {2}, errors {3}",
+  "正在同步，请稍后重试": "Sync in progress. Try again shortly.",
+  "部分文件未同步": "Some files were skipped",
+  "开机自动启动": "Launch at login"
 }
